@@ -1,0 +1,915 @@
+<!doctype html>
+<html>
+<head>
+    <title>Zero-Width Steganography</title>
+    <style>
+        :root {
+            --color-bg: #121212;
+            --color-bg-lighter: #242424;
+            --color-green: #66ff66;
+            --color-green-half: #33cc33;
+            --color-cyan: #00cccc;
+            --color-cyan-dark: #096f6f;
+            --color-purple: #7f3fbf;
+            --color-purple-light: #9f0faf;
+            --color-purple-dark: #491e97;
+
+            --color-gray: #2a2a2a;
+        }
+
+        body {
+            max-width: 960px;
+            background-color: var(--color-bg);
+        }
+
+        a,
+        body,
+        button,
+        input,
+        select {
+            font-size: 1.05em;
+        }
+
+        h1,
+        h2,
+        h3 {
+            font-weight: normal;
+        }
+
+        li {
+            margin-top: 15px;
+        }
+
+        div:focus,
+        input:focus,
+        select:focus {
+            outline-color: var(--color-cyan);
+            box-shadow: 0 0 0 2px var(--color-cyan), 0 0 10px var(--color-cyan);
+        }
+
+        button:hover {
+            background-color: var(--color-green);
+            color: var(--color-bg);
+            text-shadow: 0 0 2px var(--color-bg), 0 0 5px var(--color-bg-lighter);
+            cursor: pointer;
+        }
+
+        input {
+            padding: 2px 4px;
+        }
+
+        .nav-tabs {
+            padding-left: 0;
+        }
+
+        .nav-item {
+            padding-left: 15px;
+            padding-right: 15px;
+            display: inline;
+            list-style-type: none;
+        }
+
+        .nav-link {
+            color: var(--color-cyan);
+            font-size: 1.2em;
+            text-decoration: none;
+        }
+
+        .nav-link span {
+            visibility: hidden;
+        }
+
+        .nav-link:hover span {
+            visibility: visible;
+        }
+
+        .nav-link-active span {
+            visibility: visible;
+        }
+
+        table {
+            border-spacing: 0 10px;
+        }
+
+        .container {
+            display: flex;
+            gap: 15px;
+            width: 100%;
+        }
+
+        .half-width {
+            flex: 1;
+        }
+
+        .full-width {
+            width: 100%;
+        }
+
+        .gutter-top {
+            margin-top: 15px;
+        }
+
+        .no-margin {
+            margin: 0;
+        }
+
+        .padding {
+            padding: 14px 15px 14px 15px;
+        }
+
+        .green-text {
+            color: var(--color-green);
+            background-color: var(--color-bg);
+            font-family: 'Courier New', Courier, monospace;
+            text-shadow: 0 0 2px var(--color-green), 0 0 5px var(--color-green-half);
+            letter-spacing: 0.05em;
+        }
+
+        .card {
+            background-color: var(--color-gray);
+            outline: 1px solid var(--color-purple-dark);
+            box-shadow: 0 0 10px var(--color-purple-dark);
+        }
+
+        .text-center {
+            text-align: center;
+        }
+
+        .box-sizing {
+            box-sizing: border-box;
+            min-height: 150px;
+        }
+
+        .center {
+            margin-left: auto;
+            margin-right: auto;
+        }
+
+        .border-radius {
+            border-radius: 5px;
+        }
+    </style>
+    <script>
+        let html = {
+            'span': function (content) {
+                const span = document.createElement('span');
+                span.append(content);
+                return span;
+            },
+            'tableCell': function (content) {
+                const td = document.createElement('td');
+                td.append(content);
+                td.classList = 'cell text-center highlight';
+                return td;
+            },
+            'tableRow': function (columns) {
+                const tr = document.createElement('tr');
+                columns.forEach(column => tr.append(html.tableCell(column)));
+                return tr;
+            },
+            'selectOption': function (props) {
+                const option = document.createElement('option');
+                option.setAttribute('value', props.value);
+                option.text = props.text;
+                if ('default' in props) {
+                    option.setAttribute('default', '');
+                }
+                return option;
+            },
+            'select': function (props) {
+                const select = document.createElement('select');
+                select.setAttribute('name', props.name);
+                props.options.forEach(option => select.append(html.selectOption(option)));
+                select.classList = 'green-text';
+                return select;
+            },
+            'inputText': function (props) {
+                const input = document.createElement('input');
+                // 0 = key, 1 = value
+                Object.entries(props).forEach((prop) => input.setAttribute(prop[0], prop[1]));
+                input.setAttribute('autocomplete', 'off');
+                input.classList = 'green-text no-border';
+                return input;
+            },
+            'button': function (props) {
+                const button = document.createElement('button');
+                button.innerText = props.text;
+                button.setAttribute('type', 'button');
+                button.setAttribute('name', props.name);
+                button.classList = 'green-text';
+                return button;
+            }
+        }
+
+        let utils = {
+            'base64': {
+                "encode": function (bytes) {
+                    const phase1 = new TextEncoder().encode(bytes);
+                    const phase2 = Array.from(phase1, (byte) => String.fromCodePoint(byte)).join("");
+                    const phase3 = btoa(phase2);
+                    return phase3;
+                },
+                "decode": function (base64) {
+                    const phase1 = atob(base64);
+                    const phase2 = Uint8Array.from(phase1, (m) => m.codePointAt(0));
+                    const phase3 = new TextDecoder().decode(phase2);
+                    return phase3;
+                }
+            },
+            'contentEditableCursorIndex': function (div) {
+                const selection = window.getSelection();
+                if (selection.anchorNode && div.contains(selection.anchorNode)) {
+                    const pos = selection.getRangeAt(0).startOffset;
+                    return pos;
+                }
+            }
+        }
+
+        class ZeroWidthCodec {
+            constructor(zwMapping) {
+                this.zwChars = {
+                    '\u200B': 'ZERO WIDTH SPACE',
+                    '\u200C': 'ZERO WIDTH NON-JOINER',
+                    '\u200D': 'ZERO WIDTH JOINER',
+                    '\u2060': 'WORD JOINER',
+                    '\uFEFF': 'ZERO WIDTH NO-BREAK SPACE'
+                };
+                this.zwMapping = zwMapping;
+            }
+
+            binaryToZw(binary) {
+                return binary.split('').map(bit => this.zwMapping[bit] || bit).join('');
+            }
+
+            zwToBinary(sequence, mapping) {
+                return sequence.map(item => {
+                    if (item.char === this.zwMapping.sep) return this.zwMapping.sep;
+                    return mapping[item.char] !== null ? mapping[item.char] : 'x';
+                }).join('').replace(/x/g, '');
+            }
+
+            calculateConfidence(decoded, binary) {
+                let score = 0;
+
+                if (!decoded || decoded === '') {
+                    return 0.0;
+                }
+
+                const hasLettersOrNumbers = /[a-zA-Z0-9]/.test(decoded);
+                const controlCharCount = (decoded.match(/[\x00-\x1F\x7F]|^[\?]+$/g) || []).join('').length;
+                const isValid = decoded && /[a-zA-Z0-9\s]/.test(decoded) &&
+                    !/[\x00-\x1F\x7F-\x9F]/.test(decoded.replace(/[\x00-\x1F\x7F]/g, '')) &&
+                    controlCharCount / decoded.length < 0.5; // Less than 50% junk
+                if (!isValid) score = 0.0;
+                else if (hasLettersOrNumbers) score = 0.4;
+                else score = 0.2;
+
+                const lengthScore = Math.min(decoded.length * 0.025, 0.2);
+                score += lengthScore;
+
+                const letterCount = (decoded.match(/[a-zA-Z0-9]/g) || []).length;
+                const letterRatio = decoded.length > 0 ? letterCount / decoded.length : 0;
+                if (letterRatio > 0.8) score += 0.1;
+                else if (letterRatio < 0.3) score -= 0.2; // Penalize low letter content
+
+                return Math.min(score, 1.0);
+            }
+
+
+            calculateBitCharRatio(decoded, binary, bitsPerChar) {
+                const cleanBinary = binary.replace(new RegExp(this.zwMapping.sep || this.zwMapping.wordSep || this.zwMapping.letterSep || '', 'g'), '');
+                const bitCount = cleanBinary.length;
+                const expectedChars = bitsPerChar ? Math.round(bitCount / bitsPerChar) : decoded.length;
+                const actualChars = decoded.replace(/\s/g, '').length;
+                if (expectedChars === 0 || actualChars === 0) return -0.5;
+                const ratio = Math.min(actualChars / expectedChars, expectedChars / actualChars);
+                // Stronger penalty: -0.5 to +0.5, exponential drop-off for mismatch
+                const penalty = 0.5 * (1 - Math.pow(1 - ratio, 2)); // Closer to 1 = higher bonus
+                return penalty - 0.5; // -0.5 (0% match) to +0.5 (100% match)
+            }
+        }
+
+        class AsciiCodec extends ZeroWidthCodec {
+            constructor(bitSize, zwMapping = { '0': '\u200B', '1': '\u200C' }) {
+                super(zwMapping);
+                this.bitSize = bitSize;
+            }
+
+            encode(text) {
+                return this.binaryToZw(
+                    text.split('')
+                        .map(char => char.charCodeAt(0).toString(2).padStart(this.bitSize, '0'))
+                        .join('')
+                );
+            }
+
+            decode(binary) {
+                try {
+                    let text = '';
+                    for (let i = 0; i < binary.length; i += this.bitSize) {
+                        const byte = binary.substr(i, this.bitSize).padEnd(this.bitSize, '0');
+                        const charCode = parseInt(byte, 2);
+                        if (charCode > (this.bitSize === 7 ? 127 : 255) ||
+                            (charCode >= 0 && charCode <= 31) ||
+                            charCode === 127) {
+                            text += '?';
+                            continue;
+                        }
+                        text += String.fromCharCode(charCode);
+                    }
+                    return text.length > 0 ? text : '';
+                } catch (e) {
+                    return '';
+                }
+            }
+
+            calculateConfidence(decoded, binary) {
+                let score = super.calculateConfidence(decoded, binary);
+
+                if (binary.length % this.bitSize === 0 && binary.length > 0) {
+                    score += 0.1;
+                }
+
+                const vowels = (decoded.match(/[aeiou]/gi) || []).length;
+                const hasVowels = vowels > 0;
+                const hasConsonants = /[bcdfghjklmnpqrstvwxyz]/i.test(decoded);
+                if (hasVowels && hasConsonants) {
+                    score += 0.1;
+                }
+
+                score += this.calculateBitCharRatio(decoded, binary, this.bitSize);
+
+                const spaceCount = (decoded.match(/\s/g) || []).length;
+                const spaceRatio = decoded.length > 0 ? spaceCount / decoded.length : 0;
+                if (spaceRatio > 0.75) score -= 0.1;
+
+                return Math.min(score, 1.0);
+            }
+        }
+
+        class Ascii7Codec extends AsciiCodec {
+            constructor(zwMapping = { '0': '\u200B', '1': '\u200C' }) {
+                super(7, zwMapping);
+            }
+
+            decode(binary) {
+                try {
+                    let text = '';
+                    for (let i = 0; i < binary.length; i += this.bitSize) {
+                        const byte = binary.substr(i, this.bitSize).padEnd(this.bitSize, '0');
+                        const charCode = parseInt(byte, 2);
+                        if (charCode >= 0 && charCode <= 31) {
+                            text += '?'; // Replace out-of-range and control chars (0-31, 127) with '?'
+                            continue;
+                        }
+                        text += String.fromCharCode(charCode);
+                    }
+                    return text.length > 0 ? text : '';
+                } catch (e) {
+                    return '';
+                }
+            }
+        }
+
+        class Ascii8Codec extends AsciiCodec {
+            constructor(zwMapping = { '0': '\u200B', '1': '\u200C' }) {
+                super(8, zwMapping);
+            }
+        }
+
+        var zws = new function () {
+            let self = this;
+
+            self.zwChars = {
+                '\u200B': 'ZERO WIDTH SPACE',
+                '\u200C': 'ZERO WIDTH NON-JOINER',
+                '\u200D': 'ZERO WIDTH JOINER',
+                '\u2060': 'WORD JOINER',
+                '\uFEFF': 'ZERO WIDTH NO-BREAK SPACE'
+            };
+
+            self.zwMappings = {
+                'ascii': { common: { '0': '\u200B', '1': '\u200C' } },
+            };
+
+            const ascii7Codec = new Ascii7Codec(self.zwMappings.ascii.common);
+            const ascii8Codec = new Ascii8Codec(self.zwMappings.ascii.common);
+
+            self.decodeZeroWidthSteganography = function (text) {
+                let result = {
+                    cleanText: '',
+                    attempts: [],
+                    detectedPositions: [],
+                    stats: { permutations: 0 }
+                };
+
+                const zwSet = new Set(Object.keys(self.zwChars));
+
+                let zwSequences = [];
+                let zwSequence = [];
+                let cleanTextIndex = 0;
+                let lastWasZw = false;
+
+                for (let i = 0; i < text.length; i++) {
+                    if (zwSet.has(text[i])) {
+                        if (!lastWasZw && i >= 0) {
+                            result.detectedPositions.push(cleanTextIndex);
+                        }
+                        zwSequence.push({ char: text[i], pos: i });
+                        lastWasZw = true;
+                    } else {
+                        if (zwSequence.length > 0) {
+                            zwSequences.push(zwSequence);
+                            zwSequence = [];
+                        }
+                        cleanTextIndex++;
+                        result.cleanText += text[i];
+                        lastWasZw = false;
+                    }
+                }
+                if (zwSequence.length > 0) {
+                    zwSequences.push(zwSequence);
+                }
+
+                const generateBinaryPermutations = (sequence) => {
+                    const permutations = [];
+                    const charSet = [...new Set(sequence.map(item => item.char))];
+                    const mappings = [];
+
+                    // Base mappings for data chars
+                    const generateMappings = (chars, current = {}) => {
+                        if (chars.length === 0) {
+                            mappings.push({ ...current });
+                            return;
+                        }
+                        const char = chars[0];
+                        const rest = chars.slice(1);
+                        if (char === '\uFEFF') { // Always junk
+                            generateMappings(rest, { ...current, [char]: null });
+                        } else {
+                            generateMappings(rest, { ...current, [char]: '0' });
+                            generateMappings(rest, { ...current, [char]: '1' });
+                            generateMappings(rest, { ...current, [char]: null });
+                        }
+                    };
+                    generateMappings(charSet.filter(c => c !== '\u200D')); // Exclude rare \u200D as junk
+
+                    mappings.forEach(mapping => {
+                        let binary = sequence.map(item => mapping[item.char] !== null ? mapping[item.char] : item.char).join('');
+                        const mappingDesc = Object.entries(mapping)
+                            .map(([char, val]) => `${self.zwChars[char] || char}:${val === null ? 'null' : val}`)
+                            .join(', ');
+
+                        if (!binary.match(/[01]/)) return;
+
+                        // Strip junk (\uFEFF, \u200D)
+                        let cleanBinary = binary.replace(/[\uFEFF\u200D]/g, '');
+
+                        // Raw binary
+                        permutations.push({ mapping, binary: cleanBinary, description: `Cleaned Mapping [${mappingDesc}]` });
+
+                        // Inverse
+                        let inverse = cleanBinary.split('').map(b => b === '0' ? '1' : b === '1' ? '0' : b).join('');
+                        permutations.push({ mapping, binary: inverse, description: `Inverse Cleaned Mapping [${mappingDesc}]` });
+
+                        // Every other byte (8-bit chunks)
+                        const chunks = cleanBinary.match(/.{1,8}/g) || [];
+                        if (chunks.length > 1) {
+                            let evenBytes = chunks.filter((_, i) => i % 2 === 0).join('');
+                            let oddBytes = chunks.filter((_, i) => i % 2 === 1).join('');
+                            permutations.push({ mapping, binary: evenBytes, description: `Even bytes [${mappingDesc}]` });
+                            permutations.push({ mapping, binary: oddBytes, description: `Odd bytes [${mappingDesc}]` });
+
+                            let inverseEven = evenBytes.split('').map(b => b === '0' ? '1' : b === '1' ? '0' : b).join('');
+                            let inverseOdd = oddBytes.split('').map(b => b === '0' ? '1' : b === '1' ? '0' : b).join('');
+                            permutations.push({ mapping, binary: inverseEven, description: `Inverse even bytes [${mappingDesc}]` });
+                            permutations.push({ mapping, binary: inverseOdd, description: `Inverse odd bytes [${mappingDesc}]` });
+                        }
+                    });
+                    return permutations;
+                };
+
+                zwSequences.forEach((sequence, index) => {
+                    const permutations = generateBinaryPermutations(sequence);
+                    permutations.forEach(perm => {
+                        const decodings = [
+                            { method: 'ASCII (7-bit)', codec: ascii7Codec },
+                            { method: 'ASCII (8-bit)', codec: ascii8Codec }
+                        ];
+
+                        decodings.forEach(({ method, codec }) => {
+                            const decoded = codec.decode(perm.binary);
+                            if (decoded) {
+                                const confidence = codec.calculateConfidence(decoded, perm.binary);
+                                result.attempts.push({
+                                    mapping: perm.mapping,
+                                    binary: perm.binary,
+                                    description: perm.description,
+                                    method,
+                                    decoded: { position: result.detectedPositions[index] || 0, text: decoded },
+                                    confidence
+                                });
+                            }
+                        });
+                    });
+                });
+
+                result.stats.permutations = result.attempts.length;
+
+                return result;
+            };
+
+            self.encodeZeroWidthSteganography = function (text, encodingMethod) {
+                const encoders = {
+                    'ascii7-common': () => ascii7Codec.encode(text),
+                    'ascii8-common': () => ascii8Codec.encode(text)
+                };
+                return encoders[encodingMethod] ? encoders[encodingMethod]() : '';
+            };
+        };
+
+        var page = new function () {
+            let self = this;
+
+            self.list = {
+                'html': null,
+
+                'add': function (event) {
+                    // build row
+                    const number = 0;
+                    const index = html.inputText({ 'name': 'index', 'size': '4', 'value': 0 });
+                    index.addEventListener('input', page.encode.run);
+                    const method = html.select({
+                        'name': 'method',
+                        'options': [
+                            { 'value': 'ascii8-common', 'text': 'ASCII 8-bit Common', 'default': '' },
+                            { 'value': 'ascii7-common', 'text': 'ASCII 7-bit Common', 'default': '' }
+                        ]
+                    });
+                    method.addEventListener('change', page.encode.run);
+                    const text = html.inputText({ 'name': 'text', 'size': '40' });
+                    text.addEventListener('input', page.encode.run);
+                    const remove = html.button({ 'name': 'remove', 'text': 'Remove' });
+                    remove.addEventListener('click', self.list.remove);
+                    remove.addEventListener('click', self.encode.run);
+                    const row = html.tableRow([number, index, method, text, remove]);
+                    row.querySelector('td:first-child').classList.add('cell-first');
+                    row.querySelector('td:last-child').classList.add('cell-last');
+                    self.list.html.append(row);
+                    self.list.refresh();
+                },
+
+                'remove': function (event) {
+                    if (self.list.html.querySelectorAll('tr').length > 1) {
+                        this.closest('tr').remove();
+                        self.list.refresh();
+                    }
+                },
+
+                'refresh': function () {
+                    Array.from(self.list.html.querySelectorAll('tr'))
+                        .map((tr, index) => {
+                            if (index == 0) {
+                                // delete "remove" button from first entry
+                                tr.querySelector('td:last-child').innerHTML = '';
+                            }
+                            tr.querySelector('td:first-child').innerText = index;
+                            cells = Array.from(tr.querySelectorAll('td'));
+                        }
+                        );
+                }
+            }
+
+            self.cursor = {
+                'html': null,
+
+                'copyIndexToLastListItem': function (event) {
+                    self.list.html.querySelector('tr:last-child td:nth-child(2) input').value = self.cursor.html.innerText;
+                    self.encode.run();
+                },
+
+                'updateIndex': function () {
+                    self.cursor.html.innerText = utils.contentEditableCursorIndex(self.encode.html);
+                }
+            }
+
+            self.loadExample = function (event) {
+                const example = 'UmVtaW5kZXIg4oCM77u/4oCL77u/4oCM77u/4oCM77u/4oCM77u/4oCL77u/4oCM77u/4oCL77u/4oCN77u/4oCM77u/4oCL77u/4oCL77u/4oCM77u/4oCL77u/4oCL77u/4oCM77u/4oCL77u/4oCN77u/4oCM77u/4oCL77u/4oCL77u/4oCL77u/4oCM77u/4oCM77u/4oCM77u/4oCM77u/4oCN77u/4oCM77u/4oCL77u/4oCL77u/4oCM77u/4oCL77u/4oCL77u/4oCM77u/4oCM77u/4oCN77u/4oCM77u/4oCL77u/4oCL77u/4oCM77u/4oCL77u/4oCL77u/4oCL77u/4oCL77u/4oCN77u/4oCM77u/4oCL77u/4oCL77u/4oCL77u/4oCL77u/4oCM77u/4oCM77u/4oCL77u/4oCN77u/4oCM77u/4oCL77u/4oCL77u/4oCM77u/4oCM77u/4oCL77u/4oCM77u/4oCL77u/4oCN77u/4oCM77u/4oCL77u/4oCL77u/4oCM77u/4oCM77u/4oCL77u/4oCM77u/4oCL77u/4oCN77u/4oCM77u/4oCM77u/4oCL77u/4oCM77u/4oCM77u/4oCM77u/4oCM77u/4oCM77u/4oCN77u/4oCM77u/4oCM77u/4oCL77u/4oCL77u/4oCL77u/4oCM77u/4oCM77u/4oCM77u/4oCN77u/4oCM77u/4oCM77u/4oCL77u/4oCL77u/4oCM77u/4oCM77u/4oCL77u/4oCM77u/4oCN77u/4oCM77u/4oCM77u/4oCL77u/4oCL77u/4oCM77u/4oCM77u/4oCL77u/4oCM77u/4oCN77u/4oCM77u/4oCM77u/4oCL77u/4oCL77u/4oCM77u/4oCL77u/4oCL77u/4oCL77u/4oCN77u/4oCM77u/4oCM77u/4oCL77u/4oCL77u/4oCM77u/4oCM77u/4oCL77u/4oCLdG8gYWxsIGVtcGxveWVlcywgc3ViLWxldmVsIDYgaXMgYSByZXN0cmljdGVkIGFyZWEuIElmIHlvdSBhdHRlbXB0IHRvIGFjY2VzcyB0aGF0IGxldmVsLCBpdCB3aWxsIGJlIGNvbnNpZGVyZWQgYSB2aW9sYXRpb24gb2YgeW91ciBlbXBsb3ltZW50IGNvbnRyYWN0LCBhbmQgeW91IHdpbGwgYmUgdGVybWluYXRlZCBpbW1lZGlhdGVseS4=';
+                const bytes = utils.base64.decode(example);
+                self.source.html.innerText = bytes;
+                self.decode.run();
+            }
+
+            self.source = { 'html': null }
+
+            self.decode = {
+                'html': null,
+
+                'highlight': function (text) {
+                    let zwText = html.span(text)
+                    zwText.setAttribute('class', 'highlight');
+                    return zwText;
+                },
+
+                'filterOrder': function (attempts) {
+                    const finals = []
+                    attempts.forEach(attempt => {
+                        let position = attempt.decoded.position;
+                        if (finals[position]) {
+                            // only keep the highest confidence scored decoded result
+                            if (attempt.confidence > finals[position].confidence) {
+                                finals[position] = attempt;
+                            }
+                        } else {
+                            finals[position] = attempt;
+                        }
+                    });
+                    return finals;
+                },
+
+                'run': function () {
+                    const results = zws.decodeZeroWidthSteganography(self.source.html.innerText);
+                    const attempts = self.decode.filterOrder(results.attempts);
+                    //console.log('RAW RESULTS', results, 'WINNING RESULTS', attempts);
+                    let cleanIndex = 0;
+                    self.decode.html.innerText = '';
+
+                    attempts.forEach(attempt => {
+                        self.decode.html.append(results.cleanText.slice(cleanIndex, attempt.decoded.position));
+                        self.decode.html.append(self.decode.highlight(attempt.decoded.text));
+                        cleanIndex = attempt.decoded.position;
+                    });
+
+                    // append remaining cleanText
+                    self.decode.html.append(results.cleanText.slice(cleanIndex));
+                }
+            }
+
+            self.encode = {
+                'html': null,
+                'formToJSON': function () {
+                    //WHERE TO START SANITIZING INPUT BEFORE ENCODING
+                    function sanitize_input(text) {
+                        if (!text) return ''; //added guard clause to check if false values are passed to function, then returns empty string
+                        const mal_characters = ["<", ">", "&", "'", "(", ")", "=", "/", "\\", "``", "\""];
+                        //let safeInput = sanitize_input(userInput);
+                        return text.split("").filter(char => !mal_characters.includes(char)).join("");
+                    }
+                    
+                    //let safeInput = sanitize_input(userInput);
+
+                    const encodes = []; //creates an empty array to store all encoding configurations
+                    Array.from(self.list.html.querySelectorAll('tr')).forEach(encoding => {
+                        //let text = encoding.querySelector('input[name=text]').value;
+                        let text = sanitize_input(encoding.querySelector('input[name=text]').value); //iterates through each table row in encodings list UI
+                        let method = encoding.querySelector('select[name=method]').value; //the encoding method
+                        encodes.push({ //adds a new encoding configuration to the encodes array with each object representing one hidden message to be embedded
+                            'index': Number(encoding.querySelector('input[name=index]').value), //where to insert the hidden text
+                            'method': method, //stores the encoded method
+                            'text': text, //stores the sanitized original text that will be hidden
+                            'encoded': zws.encodeZeroWidthSteganography(text, method) //converts sanitized text into invisible zero-width characters using the selected encoding method and stores the result as 'encoded'
+                        });
+                    });
+                    return encodes.sort((a, b) => a.index - b.index); //sorts by index so hidden messages are inserted in correct order
+                },
+
+                'run': function () { //shows steganographic results of typing in encode area
+                    const cleanText = self.encode.html.innerText; //gets visible text from the encoding input area
+                    const encodes = self.encode.formToJSON(); //calls encoding configuration builder, returns array of encoding objects with positions, methods, and encoded messages
+                    const boundary = { 'min': 0, 'max': cleanText.length }; //sets insertion limits to prevent invalid positions
+
+                    let dirtyText = ''; //final output text with hidden messages embedded
+                    let decodedText = ''; //preview text showing what the hidden messages would look like if decoded, and shows user visible representation
+                    let cleanIndex = 0; //keeps tracker of where we are in the original text
+                    encodes.forEach(function (encode) { //processes each hidden message in the sorted array
+                        if (encode.index < boundary.min) { encode.index = boundary.min } 
+                        if (encode.index > boundary.max) { encode.index = boundary.max }
+                        //above: clamps invalid positions to safe ranges and prevents array out-of-bounds errors
+                        //below: assume cleanText = "Hello World" and you want to hide "SECRET" at position 6
+                        dirtyText += cleanText.slice(cleanIndex, encode.index); //"Hello"
+                        dirtyText += encode.encoded; //""(invisible characters)
+                        decodedText += cleanText.slice(cleanIndex, encode.index);
+                        decodedText += encode.text; //"Hello World" (hidden message between "Hello" and "World")
+                        cleanIndex = encode.index; //updates position tracker for the next iteration and prevents text duplication in multi-message scenarios
+                    });
+                    // append remaining cleanText
+                    dirtyText += cleanText.slice(cleanIndex);
+                    decodedText += cleanText.slice(cleanIndex);
+                    self.source.html.innerText = dirtyText; //updates "source text" area with steganographic text; triggers decoder to analyze hidden content
+                    self.decode.run(); //immediately runs the decoder on new steganographic text, providing instant feedback showing detected hidden messages
+                },
+                    //WHERE TO START SANITIZING OUTPUT BEFORE ENCODING
+                    sanitize_output: function(text) { 
+                        const span = document.createElement('span'); //creates new HTML span element and does so safely with createElement()
+                        span.textContent = text; //protects against XSS using textContent instead of HTML; displays as text and not as executable code
+                        return span; //returns safe DOM element
+                    }
+            };
+            //VALIDATION        
+            self.validate_text = function(text) { //makes validation function accessible as part of the page object structure
+                if (!text || text.trim() === "") { //if text is falsey or is only whitespace
+                    return "Text cannot be empty.";
+                }
+                if(text.length > 1000) {
+                    return "Text cannot exceed 1000 characters.";
+                }
+                return null; //No validation errors
+            };
+
+            self.showValidationError = function(message) { //added function displaying validation errors
+                let errorDiv = document.getElementById('validation-error'); //searches for existing error container on the page containing "id=validation-error"
+                if (!errorDiv) { //checks if error div does not exist yet
+                    errorDiv = document.createElement('div'); //creates new div element displaying validation errors
+                    errorDiv.id = 'validation-error'; //sets unique identifier so it can be found later
+                    errorDiv.className = 'error-message'; //CSS styling class for error appearance
+                }
+                errorDiv.textContent = message || ''; //sets error message; uses textContent instead of innerHTML to prevent XSS
+                errorDiv.style.display = message ? 'block' : 'none'; //show div if message has content, if not, then hide it
+            };
+
+
+            //let error = validate_text(sanitizedText);
+            //if (error) {
+                //document.querySelector('.error-message').textContent = error;
+            //} else {
+                //document.querySelector('.error-message').textContent = '';
+            //}
+
+            self.tabs = {
+                'list': ['zws', 'privacy', 'about'],
+
+                'focus': function (event, clickedTab) {
+                    self.tabs.list.forEach(tab => {
+                        if (tab == clickedTab) {
+                            document.querySelector(`body div[name="tab.${tab}"]`).style.display = 'block';
+                            document.querySelector(`.nav li a[name=${tab}]`).classList.add('nav-link-active');
+                        } else {
+                            document.querySelector(`body div[name="tab.${tab}"]`).style.display = 'none';
+                            document.querySelector(`.nav li a[name=${tab}]`).classList.remove('nav-link-active');
+                        }
+                    });
+                }
+            }
+        }
+
+        // the glue that ties the functionality to the page
+        document.addEventListener('DOMContentLoaded', function (event) {
+            page.list.html = document.getElementById('encodingsList').querySelector('tbody');
+            document.getElementById('btnListAdd').addEventListener('click', page.list.add);
+            page.list.add();
+
+            document.getElementById('btnLoadExample').addEventListener('click', page.loadExample);
+
+            page.source.html = document.getElementById('sourceText');
+            page.source.html.addEventListener('input', page.decode.run);
+
+            page.decode.html = document.getElementById('decodedText');
+
+            page.encode.html = document.getElementById('textEncodeInput');
+            page.cursor.html = document.getElementById('encodeTextCursorIndex');
+
+            // the cursor position and encoding inputs should react to the same actions
+            ['click', 'input', 'keydown'].forEach(action => {
+                page.encode.html.addEventListener(action, page.cursor.updateIndex);
+                page.encode.html.addEventListener(action, page.encode.run);
+            });
+            //WHERE TO START SANITIZING OUTPUT BEFORE DISPLAYING DECODED TEXT
+            document.getElementById('btnCopyIndexToLastListItem').addEventListener('click', page.cursor.copyIndexToLastListItem);
+
+            page.tabs.list.forEach(tab => {
+                let link = document.querySelector(`.nav li a[name=${tab}]`);
+                link.addEventListener('click', function (event) {
+                    page.tabs.focus(event, tab)
+                });
+                page.tabs.focus(null, page.tabs.list[0]);
+            });
+        });
+    </script>
+</head>
+
+<body class="center green-text">
+    <h1 class="text-center">Zero-Width Steganography</h1>
+    <div>
+        <ul class="nav nav-tabs center">
+            <li class="nav-item">
+                <a class="nav-link" href="#" name="zws"><span>&#x25B6;</span>ZWS</a>
+            </li>
+            <li class="nav-item">
+                <a class="nav-link" href="#" name="privacy"><span>&#x25B6;</span>Privacy</a>
+            </li>
+            <li class="nav-item">
+                <a class="nav-link" href="#" name="about"><span>&#x25B6;</span>About</a>
+            </li>
+        </ul>
+    </div>
+    <div name="tab.zws">
+        <h2>ZWS In Action</h2>
+        <div class="container">
+            <div class="half-width padding card">
+                <h2>Source Text</h2>
+                <p>Paste text to check for zero-width steganography.</p>
+                <div id="sourceText" contenteditable="true"
+                    class="full-width padding green-text border-radius box-sizing">
+                </div>
+                <div class="gutter-top">
+                    <button class="green-text" type="button" id="btnLoadExample">Load Example</button>
+                </div>
+            </div>
+            <div class="half-width padding card">
+                <h2>Encode Text</h2>
+                <p>Create zero-width steganography encoded text.</p>
+                <div id="textEncodeInput" contenteditable="true"
+                    class="full-width padding green-text border-radius box-sizing"></div>
+                <div class="gutter-top">
+                    <p class="no-margin">Cursor Index: <span id="encodeTextCursorIndex">0</span></p>
+                </div>
+                <div class="gutter-top">
+                    <button class="green-text" type="button" id="btnCopyIndexToLastListItem">Copy Cursor Index To Last
+                        List
+                        Item</button>
+                </div>
+            </div>
+        </div>
+        <div class="container gutter-top">
+            <div class="full-width padding card">
+                <table class="center" id="encodingsList">
+                    <caption>Encodings List</caption>
+                    <thead>
+                        <th>#</th>
+                        <th>Index</th>
+                        <th>Method</th>
+                        <th>Text</th>
+                        <th><button class="green-text" type="button" id="btnListAdd">Add Entry</button></th>
+                    </thead>
+                    <tbody>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        <div class="container gutter-top">
+            <div class="full-width padding card">
+                <h2>Decoded Text</h2>
+                <div id="decodedText" class="full-width padding green-text border-radius box-sizing" readonly>Awaiting
+                    source text...</div>
+            </div>
+        </div>
+    </div>
+    <div name="tab.privacy">
+        <h2>Privacy Regarding This Zero-Width Steganography Tool</h2>
+        <div>
+        <p>This Zero-Width Steganography tool prioritizes privacy by running entirely in the browser. All encoding,
+            decoding, and detection processes happen locally on your device, ensuring that no text, hidden messages, or
+            personal data are ever sent to a server. We collect no data, track no usage, and store nothingâ€”your input
+            remains yours alone. This client-side approach guarantees maximum confidentiality, whether you're
+            experimenting with hidden messages or safeguarding sensitive content. Use the tool with confidence, knowing
+            your privacy is fully protected.</p>
+        </div>
+    </div>
+    <div name="tab.about">
+        <h2>About Zero-Width Steganography</h2>
+        <div>
+            <p>Zero-Width Steganography (ZWS) is a method of hiding information within text using zero-width
+                charactersâ€”special Unicode characters like zero-width spaces, joiners, and non-joiners that are
+                invisible  when rendered. These characters can be embedded in plain text to encode secret messages,
+                 metadata, or identifiers without altering the visible content. ZWS is a subtle form of steganography,
+                 blending seamlessly into everyday text, making it undetectable to the casual observer.</p>
+
+            <h3>Why Use ZWS?</h3>
+            <ul>
+                <li>Non-Nefarious Reasons:
+                    <ul>
+                        <li>Watermarking Content: Creators can embed invisible signatures in text to prove authorship or
+                            track distribution, protecting intellectual property without disrupting readability.</li>
+
+                        <li>Metadata Embedding: ZWS can store contextual data, like timestamps or source details, in
+                            documents, aiding in version control or archival without visible clutter.</li>
+
+                        <li>Fun and Games: Hobbyists use ZWS for puzzles, ARGs (alternate reality games), or playful
+                            Easter eggs, hiding messages for others to discover.</li>
+
+                        <li>Accessibility Enhancements: Developers might encode annotations or formatting cues that
+                            assist screen readers without affecting the visual text.</li>
+                    </ul>
+                </li>
+
+                <li>Nefarious Reasons:
+                    <ul>
+                        <li>Covert Communication: Malicious actors could hide instructions or data in seemingly innocent
+                            messages, evading detection by traditional text analysis.</li>
+
+                        <li>Data Exfiltration: ZWS can smuggle sensitive information out of secure systems within
+                            harmless-looking text, bypassing content filters.</li>
+
+                        <li>Tracking Users: Unethical entities might embed identifiers in shared text to monitor its
+                            spread or identify recipients, violating privacy.</li>
+                    </ul>
+                </li>
+            </ul>
+
+            <p>ZWS is a double-edged sword: its invisibility empowers creativity and utility but also invites misuse.
+                Tools like the one on this page help users encode, decode, and detect ZWS, promoting awareness and control
+                over hidden text.</p>
+        </div>
+    </div>
+</body>
+</html>
